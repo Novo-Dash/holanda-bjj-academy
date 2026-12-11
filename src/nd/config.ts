@@ -34,6 +34,8 @@ const defaultCopy = {
   submit: '',
   doneTitle: 'We have your request',
   doneText: 'Our team will reach out shortly.',
+  /** Paid trial (`payment` on the page): title of the checkout step. */
+  payTitle: 'Secure your spot',
   /** "Before you come in" on the confirmation; the academy's own when it differs (uniform provided...). */
   tips: ['Wear a t-shirt and shorts', 'Bring water', 'Arrive a few minutes early so someone can show you around'],
 }

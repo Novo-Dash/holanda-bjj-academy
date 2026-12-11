@@ -18,6 +18,8 @@ export type Program = {
   slots: Record<string, string[]>
   /** Class length in minutes, from the app. */
   duration: number | null
+  /** Weekly grid from the app (0 = Sunday), for schedule sections: every start, full or not. */
+  weekly: { day: number; from: string; to: string | null }[]
 }
 
 // Calendar ids are unique across GHL sub-accounts, so one map serves every unit of the LP.
@@ -74,6 +76,9 @@ async function load(locationId: string): Promise<Program[]> {
       group: typeof p.group === 'string' && p.group.trim() ? p.group.trim() : null,
       slots: normalizeSlots(p.slots, p.calendar_id as string),
       duration: typeof p.duration_minutes === 'number' ? p.duration_minutes : null,
+      weekly: (Array.isArray(p.weekly) ? (p.weekly as Array<Record<string, unknown>>) : [])
+        .filter((w) => typeof w.day === 'number' && typeof w.from === 'string')
+        .map((w) => ({ day: w.day as number, from: (w.from as string).slice(0, 5), to: typeof w.to === 'string' ? w.to.slice(0, 5) : null })),
     }))
 }
 

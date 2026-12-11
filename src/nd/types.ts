@@ -25,6 +25,8 @@ export type Client = {
     submit?: string
     doneTitle?: string
     doneText?: string
+    /** Paid trial: title of the checkout step. */
+    payTitle?: string
   }
   /** CRM source when the visit carries no paid click id. */
   source: string

@@ -1,8 +1,8 @@
-import { Suspense, useCallback, useEffect, useRef, type ReactNode } from 'react'
-import { captureAttribution } from '@/nd/attribution'
+import { Suspense, useCallback, useEffect, type ReactNode } from 'react'
+import { BookingProvider, useBooking } from '@/nd'
 import { setTrackContext, track, trackView } from '@/kids/lib/track'
-import type { Variant } from './data/kids'
-import { prefetchPrograms, setBooking } from './lib/booking-kids'
+import { form, type Variant } from './data/kids'
+import { kidsExtra, setBooking, SOURCE } from './lib/booking-kids'
 import { afterPaint, usePageMotion } from './lib/motion'
 import { Nav } from './layout/Nav'
 import { Hero } from './sections/Hero'
@@ -16,7 +16,6 @@ import { Parents } from './sections/Parents'
 import { QuickCheck } from './sections/QuickCheck'
 import { Faq } from './sections/Faq'
 import { FinalCta } from './sections/FinalCta'
-import { BookSheet, type SheetHandle } from './ui/BookSheet'
 
 export type Book = (location: string) => void
 
@@ -53,8 +52,17 @@ function Part({ children }: { children: ReactNode }) {
  *   XII  Final CTA           a última palavra é a oferta e o endereço
  */
 export default function KidsApp({ variant }: { variant: Variant }) {
+  /* O formulário é o modal do kit padrão (src/nd/Booking.tsx), sem alteração. */
+  return (
+    <BookingProvider source={SOURCE} audience="kids" copy={{ formTitle: form.title }}>
+      <KidsPage variant={variant} />
+    </BookingProvider>
+  )
+}
+
+function KidsPage({ variant }: { variant: Variant }) {
   usePageMotion()
-  const sheet = useRef<SheetHandle>(null)
+  const booking = useBooking()
 
   useEffect(() => {
     setBooking({ variant })
@@ -62,13 +70,9 @@ export default function KidsApp({ variant }: { variant: Variant }) {
 
     /* Tracking e horários entram no OCIOSO depois do load: nada disso pode
        disputar a thread principal com o primeiro toque (INP, P6). */
-    /* A atribuição (UTMs, gclid, fbclid) é guardada na primeira visita da
-       sessão, como no kit; as tags já vieram do bloco nd:tracking do head. */
-    captureAttribution()
-    const start = () => {
-      trackView()
-      void prefetchPrograms()
-    }
+    /* A atribuição (UTMs, gclid, fbclid) e a lista de turmas ficam com o
+       BookingProvider do kit; as tags já vieram do bloco nd:tracking do head. */
+    const start = () => trackView()
     /* O Safari só ganhou requestIdleCallback há pouco; sem ele, um atraso fixo. */
     const idle = (cb: () => void) =>
       typeof window.requestIdleCallback === 'function'
@@ -78,18 +82,22 @@ export default function KidsApp({ variant }: { variant: Variant }) {
     else window.addEventListener('load', () => idle(start), { once: true })
 
     /* `#book` na URL abre o formulário direto (link de anúncio). */
-    if (window.location.hash === '#book') sheet.current?.open()
+    if (window.location.hash === '#book') open()
   }, [variant])
 
   /**
-   * Todo botão de agendar passa por aqui e abre o formulário em POPUP (folha
-   * de baixo no celular, janela no desktop). Não existe mais formulário em
-   * linha na página: decisão do Adryan em 09/10.
+   * Todo botão de agendar passa por aqui e abre o formulário em POPUP: o
+   * modal do kit, com as marcas do Quick-check e a variante no lead. Não
+   * existe formulário em linha na página: decisão do Adryan em 09/10.
    */
+  const open = () => {
+    booking.open({ leadExtra: kidsExtra() })
+    afterPaint(() => track('view_content', { content_name: 'Kids Booking' }))
+  }
   const book = useCallback<Book>((location) => {
-    sheet.current?.open()
+    open()
     afterPaint(() => track('cta_click', { location }))
-  }, [])
+  }, [booking])
 
   return (
     <>
@@ -128,7 +136,6 @@ export default function KidsApp({ variant }: { variant: Variant }) {
           <FinalCta onBook={book} />
         </Part>
       </main>
-      <BookSheet ref={sheet} />
     </>
   )
 }
