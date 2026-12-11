@@ -9,7 +9,7 @@ import type { Client } from './types'
 
 type Params = Record<string, unknown>
 export type User = { name?: string; email?: string; phone?: string }
-type MetaEvent = 'ViewContent' | 'Lead' | 'Schedule' | { custom: string }
+type MetaEvent = 'ViewContent' | 'Lead' | 'Schedule' | 'Purchase' | { custom: string }
 type Tracking = Client['tracking']
 
 // Local view of the globals: LPs declare window.fbq / window.gtag their own way.
@@ -43,12 +43,13 @@ export function startUnit({ pixel, ga4, ads }: Tracking) {
   for (const id of [pixel, ga4, ads]) if (id) started.add(id)
 }
 
-/** Browser Pixel + Conversions API mirror with the same event_id, so Meta counts it once. */
+/** Browser Pixel + Conversions API mirror with the same event_id, so Meta counts it once.
+ *  `{ custom: 'Name' }`: a non-standard event (trackCustom), for LP forms outside the funnel. */
 export function fbTrack(ev: MetaEvent, params: Params = {}, user?: User, t: Tracking = client.tracking) {
-  const custom = typeof ev !== 'string'
-  const event = custom ? ev.custom : ev
   const { pixel } = t
   if (!pixel) return
+  const custom = typeof ev !== 'string'
+  const event = custom ? ev.custom : ev
   const eventId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
   try {
     if (multi) {

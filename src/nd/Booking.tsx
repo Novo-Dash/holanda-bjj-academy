@@ -1,15 +1,14 @@
 import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react'
-import type { CSSProperties, FormEvent, InputHTMLAttributes, ReactNode } from 'react'
+import type { ComponentType, CSSProperties, FormEvent, InputHTMLAttributes, ReactNode } from 'react'
 
 import { PHONE_ERROR, PHONE_PLACEHOLDER, captureAttribution, formatPhone, isPhone, prefillFromUrl, toE164 } from './attribution'
 import { client, copy, copyOf, unitOf, type Copy } from './config'
 import {
   dateKey, fetchPrograms, groupPrograms, isPaid, isWaitlist, locale, longDate, noteOf, optionHint, parseKey, shortName, timeLabel, type Program,
 } from './programs'
-import { captureLead } from './lead'
-import { adsConversion, fbTrack, gaTrack, startUnit } from './tracking'
+import { adsConversion, fbTrack, gaTrack, identify, startUnit } from './tracking'
 import type { Audience, Client } from './types'
-import { sendBooking, type BookingData } from './webhook'
+import { sendBooking, sendLead, type BookingData } from './webhook'
 import './nd.css'
 
 // The booking funnel of every Novo Dash landing page. Identical in all LPs;
@@ -18,6 +17,11 @@ import './nd.css'
 //   step 2  day + time       -> Webhook 2, Schedule (Pixel + CAPI), trial_booked, Ads Trial Booked
 // Any link to #book or #start opens the modal; /book renders <BookPage />.
 // Multi-unit LP: `unit` (a key of client.ts units) on BookingProvider / BookPage / open() picks the academy.
+// Paid trial: `payment` (the LP's checkout component) adds a step between time and confirmation;
+// Webhook 2, Schedule and trial_booked wait for its onPaid.
+
+/** What the kit hands the LP's checkout (Stripe...). onPaid only after the charge succeeded. */
+export type PaymentProps = { data: BookingData; program: Program; onPaid: () => void; onBack: () => void }
 
 /** Campaign pages can pass their own texts (title, bullets...) on top of the LP's. */
 type Options = {
@@ -32,12 +36,8 @@ type Options = {
   leadExtra?: Record<string, unknown>
   /** Class picked on open (a program card's "Book this class"): GHL calendar id. /book also reads ?class=<calendar id>. */
   calendarId?: string
-  /** Contact the page already collected (a campaign's own form): step 1 keeps only the class picker. */
-  contact?: Pick<BookingData, 'fullName' | 'email' | 'phone'>
-  /** The page already sent Webhook 1 and the Lead events for this contact (captureLead): step 1 does not repeat them. */
-  leadSent?: boolean
-  /** Narrows the class list on this page (one age group...). Nothing left, the page's full list shows. */
-  filter?: (p: Program) => boolean
+  /** Paid trial: the LP's checkout, shown after the time pick. Absent, the booking is free (as always). */
+  payment?: ComponentType<PaymentProps>
 }
 type Ctx = { open: (options?: Options) => void; close: () => void; isOpen: boolean }
 
@@ -53,7 +53,7 @@ export function useBooking() {
   return ctx
 }
 
-export function BookingProvider({ children, unit, source, audience, copy: pageCopy, leadOnly, leadExtra }: { children: ReactNode } & Options) {
+export function BookingProvider({ children, unit, source, audience, copy: pageCopy, leadOnly, leadExtra, payment }: { children: ReactNode } & Options) {
   const c = unitOf(unit)
   const [options, setOptions] = useState<Options | null>(null)
   const open = useCallback(
@@ -62,9 +62,9 @@ export function BookingProvider({ children, unit, source, audience, copy: pageCo
       const t = unitOf(o?.unit ?? unit).tracking
       fbTrack({ custom: 'ClickButton' }, { content_name: 'Trial Booking' }, undefined, t)
       gaTrack('click_button', { content_name: 'Trial Booking' }, t)
-      setOptions({ unit, source, audience, copy: pageCopy, leadOnly, leadExtra, ...o })
+      setOptions({ unit, source, audience, copy: pageCopy, leadOnly, leadExtra, payment, ...o })
     },
-    [unit, source, audience, pageCopy, leadOnly, leadExtra],
+    [unit, source, audience, pageCopy, leadOnly, leadExtra, payment],
   )
   const close = useCallback(() => setOptions(null), [])
 
@@ -98,7 +98,7 @@ export function BookingProvider({ children, unit, source, audience, copy: pageCo
 }
 
 /** The /book route: the modal's two columns as a page. */
-export function BookPage({ unit, source, audience, copy: pageCopy, leadOnly, leadExtra, calendarId }: Options) {
+export function BookPage({ unit, source, audience, copy: pageCopy, leadOnly, leadExtra, calendarId, payment }: Options) {
   const c = unitOf(unit)
   useEffect(() => {
     captureAttribution()
@@ -111,7 +111,7 @@ export function BookPage({ unit, source, audience, copy: pageCopy, leadOnly, lea
         <div className="nd-dialog is-page">
           <Panel />
           <div className="nd-scroll">
-            <BookingForm source={source} audience={audience} leadOnly={leadOnly} leadExtra={leadExtra} calendarId={calendarId} />
+            <BookingForm source={source} audience={audience} leadOnly={leadOnly} leadExtra={leadExtra} calendarId={calendarId} payment={payment} />
           </div>
         </div>
       </main>
@@ -184,7 +184,7 @@ function BookingModal({ options, onClose }: { options: Options; onClose: () => v
         </button>
         <Panel />
         <div className="nd-scroll">
-          <BookingForm source={options.source} audience={options.audience} leadOnly={options.leadOnly} leadExtra={options.leadExtra} calendarId={options.calendarId} onDone={onClose} />
+          <BookingForm source={options.source} audience={options.audience} leadOnly={options.leadOnly} leadExtra={options.leadExtra} calendarId={options.calendarId} payment={options.payment} onDone={onClose} />
         </div>
       </div>
     </div>
@@ -195,36 +195,23 @@ function BookingModal({ options, onClose }: { options: Options; onClose: () => v
 
 type ProgramsState = { status: 'loading' | 'ready' | 'error'; list: Program[] }
 
-/** The funnel itself, for pages that embed it (the /book route, an inline closing section, a campaign's last step). */
+/** The funnel itself, for pages that embed it (the /book route, an inline closing section). */
 export function BookingForm(props: Options & { onDone?: () => void }) {
-  const inherited = useCopy()
-  if (!props.copy) return <Funnel {...props} />
-  return (
-    <CopyContext.Provider value={{ ...inherited, ...props.copy }}>
-      <Funnel {...props} />
-    </CopyContext.Provider>
-  )
-}
-
-function Funnel(props: Options & { onDone?: () => void }) {
   const inherited = useUnit()
   const c = props.unit ? unitOf(props.unit) : inherited
   const { leadExtra, onDone } = props
   const source = props.source === undefined ? c.source : props.source
   const audience = props.audience === undefined ? c.booking.audience : props.audience
   const leadOnly = props.leadOnly === undefined ? c.booking.leadOnly ?? false : props.leadOnly
+  const Payment = leadOnly ? undefined : props.payment
+  const copy = useCopy()
   const scope = useId()
-  const [step, setStep] = useState<1 | 2 | 'done'>(1)
+  const [step, setStep] = useState<1 | 2 | 'pay' | 'done'>(1)
   const [data, setData] = useState<BookingData>(() => ({
-    ...prefillFromUrl(c.academy.country), ...props.contact, childName: '', calendarId: '', date: '', time: '', preferredAudience: audience ?? '',
+    ...prefillFromUrl(c.academy.country), childName: '', calendarId: '', date: '', time: '', preferredAudience: audience ?? '',
   }))
   const [programs, setPrograms] = useState<ProgramsState>({ status: 'loading', list: [] })
-  const leadSent = useRef(props.leadSent ?? false)
-  // Kept in a ref: pages pass the filter inline, and a new function each render must not refetch.
-  const filter = useRef(props.filter)
-  useEffect(() => {
-    filter.current = props.filter
-  })
+  const leadSent = useRef(false)
   const patch = (next: Partial<BookingData>) => setData((prev) => ({ ...prev, ...next }))
 
   useEffect(() => {
@@ -232,10 +219,8 @@ function Funnel(props: Options & { onDone?: () => void }) {
     gaTrack('view_content', { content_name: 'Trial Booking' }, c.tracking)
     let alive = true
     fetchPrograms(audience, c)
-      .then((all) => {
+      .then((list) => {
         if (!alive) return
-        const narrowed = filter.current ? all.filter(filter.current) : all
-        const list = narrowed.length ? narrowed : all
         setPrograms({ status: 'ready', list })
         const wanted = props.calendarId ?? new URLSearchParams(window.location.search).get('class')
         if (list.length) setData((prev) => (prev.calendarId ? prev : { ...prev, calendarId: (list.find((p) => p.calendar_id === wanted) ?? list[0]).calendar_id }))
@@ -254,11 +239,30 @@ function Funnel(props: Options & { onDone?: () => void }) {
   if (step === 'done') {
     const booked = Boolean(program && data.date && data.time)
     return (
-      <Success booked={booked} waitlist={isWaitlist(program)} lead={leadOnly} date={data.date} time={data.time} program={program ? shortName(program) : ''}
+      <Success total={Payment ? 3 : 2} booked={booked} waitlist={isWaitlist(program)} lead={leadOnly} date={data.date} time={data.time} program={program ? shortName(program) : ''}
         name={data.fullName.trim()} onDone={onDone}
         // Another child (or class), same person: back to step 1 with the contact kept; the lead is not sent again.
         another={booked && !leadOnly ? (program?.audience === 'kids' ? 'child' : 'class') : null}
         onAnother={() => { patch({ childName: '', date: '', time: '' }); setStep(1) }} />
+    )
+  }
+
+  const book = () => {
+    fbTrack('Schedule', { content_category: who }, user(), c.tracking)
+    gaTrack('trial_booked', { audience: who }, c.tracking)
+    adsConversion(c.tracking.adsBookedLabel, c.tracking)
+    if (program && data.date && data.time) sendBooking(data, program, source, c)
+    setStep('done')
+  }
+
+  // Paid trial: only a real slot is charged; the no-times fallback stays a free request, as without payment.
+  if (step === 'pay' && Payment && program) {
+    return (
+      <div className="nd-stack">
+        <Head step={3} total={3} title={copy.payTitle}
+          text={<><strong>{shortName(program)}</strong> · {longDate(data.date, c.academy.country)} · {timeLabel(data.time)}</>} />
+        <Payment data={data} program={program} onPaid={book} onBack={() => setStep(2)} />
+      </div>
     )
   }
 
@@ -267,15 +271,11 @@ function Funnel(props: Options & { onDone?: () => void }) {
       <Step2
         program={program}
         data={data}
+        total={Payment ? 3 : 2}
+        paid={Boolean(Payment) || isPaid(program)}
         onChange={patch}
         onBack={() => setStep(1)}
-        onConfirm={() => {
-          fbTrack('Schedule', { content_category: who }, user(), c.tracking)
-          gaTrack('trial_booked', { audience: who }, c.tracking)
-          adsConversion(c.tracking.adsBookedLabel, c.tracking)
-          if (program && data.date && data.time) sendBooking(data, program, source, c)
-          setStep('done')
-        }}
+        onConfirm={() => (Payment && program && data.date && data.time ? setStep('pay') : book())}
       />
     )
   }
@@ -289,11 +289,17 @@ function Funnel(props: Options & { onDone?: () => void }) {
       isFallback={isFallback}
       onChange={patch}
       leadOnly={leadOnly}
-      contactKnown={Boolean(props.contact)}
+      paid={Boolean(Payment)}
+      total={Payment ? 3 : 2}
       onNext={() => {
         if (!leadSent.current) {
+          // Identify before the Lead fires, or Advanced Matching and Enhanced Conversions miss it.
           leadSent.current = true
-          captureLead(data, program, source, leadExtra, c)
+          identify(user(), c.tracking)
+          sendLead(data, program, source, leadExtra, c)
+          fbTrack('Lead', { content_category: who }, user(), c.tracking)
+          gaTrack('generate_lead', { audience: who }, c.tracking)
+          adsConversion(c.tracking.adsLeadLabel, c.tracking)
         }
         // Waitlist class: the lead is all there is; no calendar, no Webhook 2, no Schedule.
         setStep(isWaitlist(program) || leadOnly ? 'done' : 2)
@@ -303,11 +309,12 @@ function Funnel(props: Options & { onDone?: () => void }) {
 }
 
 function Step1({
-  scope, data, programs, program, isFallback, leadOnly, contactKnown, onChange, onNext,
+  scope, data, programs, program, isFallback, leadOnly, paid, total, onChange, onNext,
 }: {
   scope: string
   leadOnly: boolean
-  contactKnown: boolean
+  paid: boolean
+  total: number
   data: BookingData
   programs: ProgramsState
   program: Program | null
@@ -333,11 +340,9 @@ function Step1({
   const submit = (e: FormEvent) => {
     e.preventDefault()
     const next: Record<string, string> = {}
-    if (!contactKnown) {
-      if (data.fullName.trim().length < 2) next.fullName = 'Please enter your full name.'
-      if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(data.email.trim())) next.email = 'Please enter a valid email address.'
-      if (!isPhone(data.phone, country)) next.phone = PHONE_ERROR[country]
-    }
+    if (data.fullName.trim().length < 2) next.fullName = 'Please enter your full name.'
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(data.email.trim())) next.email = 'Please enter a valid email address.'
+    if (!isPhone(data.phone, country)) next.phone = PHONE_ERROR[country]
     if (isFallback ? !data.preferredAudience : !program) next.class = isFallback ? 'Please choose adults or kids.' : 'Please choose a class.'
     if (needsChild && data.childName.trim().length < 2) next.childName = "Please enter your child's first name."
     setErrors(next)
@@ -357,8 +362,8 @@ function Step1({
   const groups = groupPrograms(programs.list)
   return (
     <form onSubmit={submit} noValidate className="nd-stack">
-      <Head step={1} total={leadOnly ? 1 : 2} title={copy.formTitle} text={copy.formText} />
-      {contactKnown ? null : <div className="nd-stack-sm">
+      <Head step={1} total={leadOnly ? 1 : total} title={copy.formTitle} text={copy.formText} />
+      <div className="nd-stack-sm">
         <Field id={`${scope}-name`} label="Full name" autoComplete="name" placeholder="Jane Doe" value={data.fullName} error={errors.fullName}
           onChange={(e) => edit({ fullName: e.target.value })} />
         <div className="nd-row">
@@ -367,7 +372,7 @@ function Step1({
           <Field id={`${scope}-phone`} label="Phone" type="tel" inputMode="tel" autoComplete="tel" placeholder={PHONE_PLACEHOLDER[country]} value={data.phone} error={errors.phone}
             onChange={(e) => edit({ phone: formatPhone(e.target.value, country) })} />
         </div>
-      </div>}
+      </div>
       <fieldset className="nd-stack-xs">
         <legend className="nd-label">{isFallback ? 'Who is training?' : 'Choose your class'}<span className="nd-req" aria-hidden="true">*</span></legend>
         {programs.status === 'loading' ? (
@@ -396,7 +401,7 @@ function Step1({
       ) : null}
       <div className="nd-stack-xs">
         <button type="submit" className="nd-button">{copy.submit || (leadOnly ? copy.confirm : 'Continue')} <Icon d="M5 12h14M13 6l6 6-6 6" size={18} /></button>
-        {leadOnly ? null : <p className="nd-foot">Next: pick the day and time of your free class.</p>}
+        {leadOnly ? null : <p className="nd-foot">Next: pick the day and time of your {paid ? '' : 'free '}class.</p>}
         {copy.consent ? <p className="nd-foot">{copy.consent}</p> : null}
       </div>
     </form>
@@ -404,10 +409,12 @@ function Step1({
 }
 
 function Step2({
-  program, data, onChange, onBack, onConfirm,
+  program, data, total, paid, onChange, onBack, onConfirm,
 }: {
   program: Program | null
   data: BookingData
+  total: number
+  paid: boolean
   onChange: (p: Partial<BookingData>) => void
   onBack: () => void
   onConfirm: () => void
@@ -431,8 +438,8 @@ function Step2({
 
   return (
     <div className="nd-stack">
-      <Head step={2} title={live ? 'Pick your time' : 'Confirm your request'}
-        text={program ? <>{isPaid(program) ? null : 'Free trial class · '}<strong>{shortName(program)}</strong></> : null}
+      <Head step={2} total={total} title={live ? 'Pick your time' : 'Confirm your request'}
+        text={program ? <>{paid ? null : 'Free trial class · '}<strong>{shortName(program)}</strong></> : null}
         back={<button type="button" onClick={onBack} className="nd-link">‹ Back</button>} />
       {noteOf(program) ? <p className="nd-note">{noteOf(program)}</p> : null}
       {live && program ? (
@@ -506,15 +513,15 @@ function Calendar({
 }
 
 function Success({
-  booked, waitlist, lead, date, time, program, name, onDone, another, onAnother,
-}: { booked: boolean; waitlist: boolean; lead: boolean; date: string; time: string; program: string; name: string; onDone?: () => void; another: 'child' | 'class' | null; onAnother: () => void }) {
+  total, booked, waitlist, lead, date, time, program, name, onDone, another, onAnother,
+}: { total: number; booked: boolean; waitlist: boolean; lead: boolean; date: string; time: string; program: string; name: string; onDone?: () => void; another: 'child' | 'class' | null; onAnother: () => void }) {
   // Whoever filled the form reads this (the parent on a kids booking); the email goes to them.
   const copy = useCopy()
   const first = name.split(/\s+/)[0]
   const { address, mapsUrl, country } = useUnit().academy
   return (
     <div className="nd-stack">
-      <Head step={3} title={lead ? copy.doneTitle : waitlist ? "You're on the waitlist" : booked ? "You're booked" : 'We have your request'}
+      <Head step={total + 1} total={total} title={lead ? copy.doneTitle : waitlist ? "You're on the waitlist" : booked ? "You're booked" : 'We have your request'}
         text={lead
           ? <>{first ? `Thanks, ${first}. ` : ''}{copy.doneText}</>
           : waitlist
@@ -558,13 +565,13 @@ function Field({ id, label, error, hint, ...props }: { id: string; label: string
 }
 
 /** Step bar and title on top of every step. */
-function Head({ step, total = 2, title, text, back }: { step: 1 | 2 | 3; total?: number; title: string; text?: ReactNode; back?: ReactNode }) {
+function Head({ step, total = 2, title, text, back }: { step: number; total?: number; title: string; text?: ReactNode; back?: ReactNode }) {
   return (
     <header className="nd-head">
       <div className="nd-progress" aria-hidden="true">
         {Array.from({ length: total + 1 }, (_, i) => i + 1).map((n) => <span key={n} className={n <= step ? 'is-on' : undefined} />)}
       </div>
-      <p className="nd-step">{step === 3 ? 'All set' : `Step ${step} of ${total}`}{back}</p>
+      <p className="nd-step">{step > total ? 'All set' : `Step ${step} of ${total}`}{back}</p>
       <h2 className="nd-title">{title}</h2>
       {text ? <p className="nd-muted">{text}</p> : null}
     </header>

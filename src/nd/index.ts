@@ -1,5 +1,4 @@
-export { BookingForm, BookingProvider, BookPage, useBooking } from './Booking'
-export { captureLead } from './lead'
-export type { BookingData } from './webhook'
+export { BookingForm, BookingProvider, BookPage, useBooking, type PaymentProps } from './Booking'
 export { fetchPrograms, groupPrograms, labelOf, shortName, timeLabel, type Program } from './programs'
 export { client, units, unitOf } from './config'
+export { useSchedule, weeklySchedule, type ScheduleDay, type ScheduleEntry } from './schedule'
