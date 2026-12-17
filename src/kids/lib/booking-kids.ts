@@ -90,11 +90,11 @@ export function formatPhone(raw: string) {
   return `(${d.slice(0, 3)}) ${d.slice(3, 6)}-${d.slice(6)}`
 }
 
-/* Primeiro toque no formulário: começa o relógio do anti-spam e o evento. */
-let startedAt = 0
+/* Primeiro toque no formulário: dispara o evento uma vez só. */
+let started = false
 export function markStarted() {
-  if (startedAt) return
-  startedAt = Date.now()
+  if (started) return
+  started = true
   afterPaint(() => track('form_start'))
   void prefetchPrograms()
 }
@@ -135,14 +135,21 @@ export function currentProgram() {
   return chosen || programFor(state.programs, state.age)
 }
 
-/** Uma tentativa a cada 30 s por sessão (PRD §11.2). */
-function rateLimited() {
+/**
+ * Cada pessoa conta UM lead (webhooks, Pixel, CAPI, GA4 e Ads). `leadSent`
+ * cobre o voltar e reenviar na mesma tela; o telefone guardado na aba cobre
+ * recarregar e passar de /kids para /kids/b ou /kids/c.
+ */
+let leadSent = false
+function alreadySent() {
+  if (leadSent) return true
+  leadSent = true
   try {
-    const last = Number(sessionStorage.getItem('hk_sent') || 0)
-    if (Date.now() - last < 30_000) return true
-    sessionStorage.setItem('hk_sent', String(Date.now()))
+    const digits = state.phone.replace(/\D/g, '')
+    if (sessionStorage.getItem('hk_sent') === digits) return true
+    sessionStorage.setItem('hk_sent', digits)
   } catch {
-    /* sem storage, sem limite: melhor um lead a mais que um a menos */
+    /* sem storage, vale só a trava da tela: melhor um lead a mais que um a menos */
   }
   return false
 }
@@ -183,14 +190,15 @@ export function submitStep1(errors: { name: string; phone: string; age: string }
     return false
   }
 
-  /* Robô: campo-armadilha preenchido ou envio em menos de 3 s. Ele "passa",
-     para não aprender a contornar, e nada é enviado. */
-  const bot = state.honey !== '' || (startedAt && Date.now() - startedAt < 3000)
+  /* Robô: campo-armadilha preenchido. Ele "passa", para não aprender a
+     contornar, e nada é enviado (nem aqui nem no agendamento). Envio rápido
+     não é sinal de robô: o celular preenche nome e telefone sozinho. */
+  const bot = state.honey !== ''
 
   setBooking({ errors: {}, step: 2 })
   void prefetchPrograms()
 
-  if (bot || rateLimited()) return true
+  if (bot || alreadySent()) return true
 
   const program = currentProgram()
   afterPaint(() => {
