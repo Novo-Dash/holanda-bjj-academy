@@ -77,7 +77,7 @@ not brand).
 
 ## Behavior and data
 
-- **Lead.** "Claim my gift" calls the kit's `captureLead` (`lib/lead.ts`): Webhook 1
+- **Lead.** "Claim my gift" calls the kit's `submitLead` (`lib/lead.ts`): Webhook 1
   to GHL with `source: "Landing Page - Black Friday"`, `campaign`, `tags`
   (`black-friday-2026` + prize tag), `bf_prize`, `bf_prize_tag`, `bf_who`,
   `bf_answer`, `bf_reserved_until`, `ref`, UTMs and click ids; then Lead on
@@ -97,7 +97,7 @@ not brand).
 
 - React 19, Vite, `@/` alias to `src/`.
 - `gsap` + `@gsap/react` (ScrollTrigger for the arena, timeline for the box).
-- Novo Dash kit `src/nd` with `captureLead` (`src/nd/lead.ts`) and the
+- Novo Dash kit `src/nd` with `submitLead` (`src/nd/submit.ts`) and the
   `contact` / `leadSent` / `filter` options on `BookingForm`
   (gracie-barra-charleston-sc commit `27add24`). Older kits need that patch; it is
   opt-in and changes nothing for pages that don't pass the options.
@@ -109,8 +109,8 @@ not brand).
    `main`), fast-forwarded. Note any uncommitted work and don't touch it.
 2. **Copy the kit.** `src/pages/black-friday/` and `src/pages/BlackFridayPage.tsx`
    from the reference build.
-3. **Upgrade `src/nd` if needed.** Copy `src/nd/lead.ts`; add the three options to
-   `BookingForm` (see commit `27add24`) and export `captureLead` and `BookingData`
+3. **Upgrade `src/nd` if needed.** Copy `src/nd/submit.ts`; add the three options to
+   `BookingForm` (see commit `27add24`) and export `submitLead` and `BookingData`
    from `src/nd/index.ts`. Check the main LP's booking still asks for contact.
 4. **Register the route** the way the repo adds `/back-to-school` (react-router
    `<Route path="/black-friday">` lazy + `Suspense`, or the `App.tsx` path switch).

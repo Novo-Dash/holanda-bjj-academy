@@ -1,15 +1,15 @@
 import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { CSSProperties, FormEvent, InputHTMLAttributes, ReactNode } from 'react'
 
-import { PHONE_ERROR, PHONE_PLACEHOLDER, captureAttribution, formatPhone, isPhone, prefillFromUrl, toE164 } from './attribution'
+import { PHONE_ERROR, PHONE_PLACEHOLDER, captureAttribution, formatPhone, isPhone, prefillFromUrl } from './attribution'
 import { client, copy, copyOf, unitOf, type Copy } from './config'
 import {
   dateKey, fetchPrograms, groupPrograms, isPaid, isWaitlist, locale, longDate, noteOf, optionHint, parseKey, shortName, timeLabel, type Program,
 } from './programs'
-import { captureLead } from './lead'
-import { adsConversion, fbTrack, gaTrack, startUnit } from './tracking'
+import { submitBooking, submitLead } from './submit'
+import { fbTrack, gaTrack, startUnit } from './tracking'
 import type { Audience, Client } from './types'
-import { sendBooking, type BookingData } from './webhook'
+import type { BookingData } from './webhook'
 import './nd.css'
 
 // The booking funnel of every Novo Dash landing page. Identical in all LPs;
@@ -34,7 +34,7 @@ type Options = {
   calendarId?: string
   /** Contact the page already collected (a campaign's own form): step 1 keeps only the class picker. */
   contact?: Pick<BookingData, 'fullName' | 'email' | 'phone'>
-  /** The page already sent Webhook 1 and the Lead events for this contact (captureLead): step 1 does not repeat them. */
+  /** The page already sent Webhook 1 and the Lead events for this contact (submitLead): step 1 does not repeat them. */
   leadSent?: boolean
   /** Narrows the class list on this page (one age group...). Nothing left, the page's full list shows. */
   filter?: (p: Program) => boolean
@@ -248,8 +248,6 @@ function Funnel(props: Options & { onDone?: () => void }) {
 
   const program = programs.list.find((p) => p.calendar_id === data.calendarId) ?? null
   const isFallback = programs.status !== 'loading' && programs.list.length === 0
-  const who = program?.audience ?? data.preferredAudience
-  const user = () => ({ name: data.fullName.trim(), email: data.email.trim(), phone: toE164(data.phone, c.academy.country) })
 
   if (step === 'done') {
     const booked = Boolean(program && data.date && data.time)
@@ -270,10 +268,7 @@ function Funnel(props: Options & { onDone?: () => void }) {
         onChange={patch}
         onBack={() => setStep(1)}
         onConfirm={() => {
-          fbTrack('Schedule', { content_category: who }, user(), c.tracking)
-          gaTrack('trial_booked', { audience: who }, c.tracking)
-          adsConversion(c.tracking.adsBookedLabel, c.tracking)
-          if (program && data.date && data.time) sendBooking(data, program, source, c)
+          submitBooking(data, program, source, c)
           setStep('done')
         }}
       />
@@ -293,7 +288,7 @@ function Funnel(props: Options & { onDone?: () => void }) {
       onNext={() => {
         if (!leadSent.current) {
           leadSent.current = true
-          captureLead(data, program, source, leadExtra, c)
+          submitLead(data, program, source, leadExtra, c)
         }
         // Waitlist class: the lead is all there is; no calendar, no Webhook 2, no Schedule.
         setStep(isWaitlist(program) || leadOnly ? 'done' : 2)
