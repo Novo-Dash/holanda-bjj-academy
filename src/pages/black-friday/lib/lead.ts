@@ -1,4 +1,4 @@
-import { captureLead, type BookingData, type Program } from '@/nd'
+import { submitLead, type BookingData, type Program } from '@/nd'
 import { CLASS_AGES, RESERVE_HOURS, SOURCE, type Answer, type Prize, type Who } from '@/pages/black-friday/data/campaign'
 
 export interface Claim {
@@ -46,7 +46,7 @@ export function submitClaim(claim: Claim): Contact {
   }
   // The dev server never writes to the CRM; ?test on a deployed page does (real end-to-end test).
   if (import.meta.env.DEV) console.info('[bf lead, dev: not sent]', { ...data, ...extra })
-  else captureLead(data, null, SOURCE, extra)
+  else submitLead(data, null, SOURCE, extra)
   return contact
 }
 
